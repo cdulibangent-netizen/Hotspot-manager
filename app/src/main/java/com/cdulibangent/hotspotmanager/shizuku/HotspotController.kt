@@ -25,14 +25,7 @@ object HotspotController {
                 method.isAccessible = true
                 newProcessMethod = method
             }
-
-            val process = newProcessMethod?.invoke(
-                null,
-                arrayOf("sh", "-c", command),
-                null,
-                null
-            ) as? ShizukuRemoteProcess
-            
+            val process = newProcessMethod?.invoke(null, arrayOf("sh", "-c", command), null, null) as? ShizukuRemoteProcess
             process
         } catch (e: Exception) {
             e.printStackTrace()
@@ -40,7 +33,6 @@ object HotspotController {
         }
     }
 
-    // Thêm tham số context vào hàm
     suspend fun getConnectedClients(context: Context): List<HotspotClient> = withContext(Dispatchers.IO) {
         if (!ShizukuManager.hasPermission()) return@withContext emptyList()
 
@@ -62,7 +54,6 @@ object HotspotController {
                         val mac = if (macIndex < parts.size) parts[macIndex] else "Unknown"
 
                         if (!ip.endsWith(".1") && mac != "00:00:00:00:00:00") {
-                            // Lấy tên đã lưu, nếu chưa có thì để là "Thiết bị lạ"
                             val savedName = prefs.getName(mac) ?: "Thiết bị lạ"
                             clients.add(HotspotClient(ipAddress = ip, macAddress = mac, customName = savedName))
                         }
@@ -75,5 +66,33 @@ object HotspotController {
             e.printStackTrace()
         }
         return@withContext clients
+    }
+
+    // Tính năng Kick: Chặn MAC bằng iptables
+    suspend fun blockClient(macAddress: String): Boolean = withContext(Dispatchers.IO) {
+        if (!ShizukuManager.hasPermission()) return@withContext false
+        try {
+            // Chèn luật DROP vào bảng FORWARD
+            val process = createShizukuProcess("iptables -I FORWARD -m mac --mac-source $macAddress -j DROP")
+            val result = process?.waitFor() == 0
+            process?.destroy()
+            result
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    // Tính năng Unblock: Bỏ chặn MAC
+    suspend fun unblockClient(macAddress: String): Boolean = withContext(Dispatchers.IO) {
+        if (!ShizukuManager.hasPermission()) return@withContext false
+        try {
+            // Xóa luật DROP khỏi bảng FORWARD
+            val process = createShizukuProcess("iptables -D FORWARD -m mac --mac-source $macAddress -j DROP")
+            val result = process?.waitFor() == 0
+            process?.destroy()
+            result
+        } catch (e: Exception) {
+            false
+        }
     }
 }
