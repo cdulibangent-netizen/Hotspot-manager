@@ -1,5 +1,7 @@
 package com.cdulibangent.hotspotmanager.shizuku
 
+import android.content.Context
+import com.cdulibangent.hotspotmanager.data.ClientPreferences
 import com.cdulibangent.hotspotmanager.data.model.HotspotClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -8,35 +10,27 @@ import java.lang.reflect.Method
 
 object HotspotController {
 
-    // Biến cache để lưu phương thức newProcess sau khi tìm thấy, tránh phải tìm lại nhiều lần
     private var newProcessMethod: Method? = null
 
-    /**
-     * Hàm hỗ trợ thực thi lệnh shell thông qua Shizuku bằng Reflection.
-     * Cần thiết vì Shizuku 13+ đã ẩn hàm newProcess.
-     */
     private fun createShizukuProcess(command: String): ShizukuRemoteProcess? {
         return try {
-            // Nếu chưa tìm thấy phương thức, tìm và lưu lại
             if (newProcessMethod == null) {
                 val shizukuClass = Class.forName("rikka.shizuku.Shizuku")
-                // Tìm hàm newProcess với các tham số tương ứng
                 val method = shizukuClass.getDeclaredMethod(
                     "newProcess",
                     Array<String>::class.java,
                     Array<String>::class.java,
                     String::class.java
                 )
-                method.isAccessible = true // Ép buộc truy cập vào hàm private
+                method.isAccessible = true
                 newProcessMethod = method
             }
 
-            // Gọi hàm và ép kiểu kết quả trả về
             val process = newProcessMethod?.invoke(
                 null,
-                arrayOf("sh", "-c", command), // Lệnh cần chạy
-                null, // Thư mục làm việc (null = mặc định)
-                null  // Biến môi trường (null = mặc định)
+                arrayOf("sh", "-c", command),
+                null,
+                null
             ) as? ShizukuRemoteProcess
             
             process
@@ -46,13 +40,14 @@ object HotspotController {
         }
     }
 
-    // Hàm lấy danh sách thiết bị đang kết nối
-    suspend fun getConnectedClients(): List<HotspotClient> = withContext(Dispatchers.IO) {
+    // Thêm tham số context vào hàm
+    suspend fun getConnectedClients(context: Context): List<HotspotClient> = withContext(Dispatchers.IO) {
         if (!ShizukuManager.hasPermission()) return@withContext emptyList()
 
+        val prefs = ClientPreferences(context)
         val clients = mutableListOf<HotspotClient>()
+        
         try {
-            // Sử dụng hàm reflection vừa tạo để chạy lệnh "ip neigh"
             val process = createShizukuProcess("ip neigh show")
 
             if (process != null) {
@@ -60,16 +55,16 @@ object HotspotController {
                 var line: String? = reader.readLine()
 
                 while (line != null) {
-                    // Output thường có dạng: 192.168.43.100 dev wlan0 lladdr AA:BB:CC:DD:EE:FF REACHABLE
                     val parts = line.trim().split("\\s+".toRegex())
                     if (parts.size >= 5 && parts.contains("lladdr")) {
                         val ip = parts[0]
                         val macIndex = parts.indexOf("lladdr") + 1
                         val mac = if (macIndex < parts.size) parts[macIndex] else "Unknown"
 
-                        // Lọc bỏ địa chỉ IP của chính máy phát (thường là .1)
                         if (!ip.endsWith(".1") && mac != "00:00:00:00:00:00") {
-                            clients.add(HotspotClient(ipAddress = ip, macAddress = mac))
+                            // Lấy tên đã lưu, nếu chưa có thì để là "Thiết bị lạ"
+                            val savedName = prefs.getName(mac) ?: "Thiết bị lạ"
+                            clients.add(HotspotClient(ipAddress = ip, macAddress = mac, customName = savedName))
                         }
                     }
                     line = reader.readLine()
