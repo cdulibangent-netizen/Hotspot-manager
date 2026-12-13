@@ -1,11 +1,15 @@
 package com.cdulibangent.hotspotmanager
 
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -40,12 +44,13 @@ fun HotspotManagerScreen() {
     
     var isShizukuAlive by remember { mutableStateOf(ShizukuManager.isShizukuAvailable()) }
     var hasPermission by remember { mutableStateOf(ShizukuManager.hasPermission()) }
-
     var clients by remember { mutableStateOf<List<HotspotClient>>(emptyList()) }
     var isLoading by remember { mutableStateOf(false) }
     
-    // Trạng thái cho việc đổi tên
     var clientToRename by remember { mutableStateOf<HotspotClient?>(null) }
+    
+    // Danh sách các MAC đang bị chặn
+    var blockedMacs by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     val permissionListener = remember {
         Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
@@ -62,7 +67,6 @@ fun HotspotManagerScreen() {
         onDispose { Shizuku.removeRequestPermissionResultListener(permissionListener) }
     }
 
-    // Sử dụng Scaffold để có thanh tiêu đề (TopAppBar) chuẩn
     Scaffold(
         topBar = {
             TopAppBar(
@@ -83,14 +87,10 @@ fun HotspotManagerScreen() {
         ) {
             if (!isShizukuAlive) {
                 Text(text = "Shizuku chưa chạy ❌", color = MaterialTheme.colorScheme.error)
-                Button(onClick = { isShizukuAlive = ShizukuManager.isShizukuAvailable() }) {
-                    Text("Kiểm tra lại")
-                }
+                Button(onClick = { isShizukuAlive = ShizukuManager.isShizukuAvailable() }) { Text("Kiểm tra lại") }
             } else if (!hasPermission) {
                 Text(text = "Chưa cấp quyền Shizuku ⚠️", color = MaterialTheme.colorScheme.primary)
-                Button(onClick = { ShizukuManager.requestPermission() }) {
-                    Text("Cấp quyền")
-                }
+                Button(onClick = { ShizukuManager.requestPermission() }) { Text("Cấp quyền") }
             } else {
                 Button(
                     onClick = {
@@ -108,16 +108,37 @@ fun HotspotManagerScreen() {
                 Spacer(modifier = Modifier.height(16.dp))
 
                 if (clients.isEmpty() && !isLoading) {
-                    Text(text = "Không có thiết bị nào kết nối (hoặc bấm nút để quét).")
+                    Text(text = "Không có thiết bị nào kết nối.")
                 } else {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         items(clients) { client ->
-                            ClientCard(client = client, onRenameClick = {
-                                clientToRename = client
-                            })
+                            val isBlocked = blockedMacs.contains(client.macAddress)
+                            
+                            ClientCard(
+                                client = client,
+                                isBlocked = isBlocked,
+                                onRenameClick = { clientToRename = client },
+                                onToggleBlockClick = {
+                                    scope.launch {
+                                        if (isBlocked) {
+                                            val success = HotspotController.unblockClient(client.macAddress)
+                                            if (success) {
+                                                blockedMacs = blockedMacs - client.macAddress
+                                                Toast.makeText(context, "Đã bỏ chặn ${client.macAddress}", Toast.LENGTH_SHORT).show()
+                                            }
+                                        } else {
+                                            val success = HotspotController.blockClient(client.macAddress)
+                                            if (success) {
+                                                blockedMacs = blockedMacs + client.macAddress
+                                                Toast.makeText(context, "Đã Kick ${client.macAddress}", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    }
+                                }
+                            )
                         }
                     }
                 }
@@ -125,65 +146,68 @@ fun HotspotManagerScreen() {
         }
     }
 
-    // Hộp thoại đổi tên
+    // Dialog đổi tên (Giữ nguyên)
     if (clientToRename != null) {
         val prefs = ClientPreferences(context)
         var newName by remember { mutableStateOf(clientToRename!!.customName) }
-
         AlertDialog(
             onDismissRequest = { clientToRename = null },
             title = { Text("Đổi tên thiết bị") },
-            text = {
-                OutlinedTextField(
-                    value = newName,
-                    onValueChange = { newName = it },
-                    label = { Text("Tên mới") },
-                    singleLine = true
-                )
-            },
+            text = { OutlinedTextField(value = newName, onValueChange = { newName = it }, label = { Text("Tên mới") }, singleLine = true) },
             confirmButton = {
-                TextButton(
-                    onClick = {
-                        val mac = clientToRename!!.macAddress
-                        prefs.saveName(mac, newName)
-                        // Cập nhật lại danh sách hiển thị ngay lập tức
-                        clients = clients.map { 
-                            if (it.macAddress == mac) it.copy(customName = newName) else it 
-                        }
-                        clientToRename = null
-                    }
-                ) {
-                    Text("Lưu")
-                }
+                TextButton(onClick = {
+                    val mac = clientToRename!!.macAddress
+                    prefs.saveName(mac, newName)
+                    clients = clients.map { if (it.macAddress == mac) it.copy(customName = newName) else it }
+                    clientToRename = null
+                }) { Text("Lưu") }
             },
-            dismissButton = {
-                TextButton(onClick = { clientToRename = null }) {
-                    Text("Hủy")
-                }
-            }
+            dismissButton = { TextButton(onClick = { clientToRename = null }) { Text("Hủy") } }
         )
     }
 }
 
 @Composable
-fun ClientCard(client: HotspotClient, onRenameClick: () -> Unit) {
+fun ClientCard(
+    client: HotspotClient, 
+    isBlocked: Boolean,
+    onRenameClick: () -> Unit,
+    onToggleBlockClick: () -> Unit
+) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+        // Nếu bị chặn, đổi màu nền sang màu đỏ nhạt để dễ nhận biết
+        colors = CardDefaults.cardColors(
+            containerColor = if (isBlocked) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceVariant
+        )
     ) {
         Row(
             modifier = Modifier.padding(16.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(text = "Tên: ${client.customName}", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    text = "Tên: ${client.customName}", 
+                    style = MaterialTheme.typography.titleMedium,
+                    color = if (isBlocked) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 Text(text = "IP: ${client.ipAddress}", style = MaterialTheme.typography.bodyMedium)
                 Text(text = "MAC: ${client.macAddress}", style = MaterialTheme.typography.bodySmall)
             }
-            // Nút hình cây bút để sửa tên
+            
+            // Nút sửa tên
             IconButton(onClick = onRenameClick) {
                 Text("✏️", style = MaterialTheme.typography.titleLarge)
+            }
+            
+            // Nút Kick / Unblock
+            IconButton(onClick = onToggleBlockClick) {
+                if (isBlocked) {
+                    Icon(imageVector = Icons.Default.Check, contentDescription = "Bỏ chặn", tint = MaterialTheme.colorScheme.primary)
+                } else {
+                    Icon(imageVector = Icons.Default.Delete, contentDescription = "Kick", tint = MaterialTheme.colorScheme.error)
+                }
             }
         }
     }
