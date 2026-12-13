@@ -5,7 +5,7 @@ on:
     branches: [ "main" ]
   pull_request:
     branches: [ "main" ]
-  workflow_dispatch: # Cho phép cậu bấm nút Build thủ công trên web
+  workflow_dispatch: 
 
 jobs:
   build:
@@ -24,7 +24,7 @@ jobs:
     - name: Setup Gradle
       uses: gradle/actions/setup-gradle@v3
       with:
-        gradle-version: 8.7
+        gradle-version: 8.9 # ĐÃ SỬA TỪ 8.7 THÀNH 8.9
 
     - name: Generate Gradle Wrapper
       run: gradle wrapper
